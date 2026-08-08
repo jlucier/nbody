@@ -5,8 +5,9 @@ const vec = @import("./vec.zig");
 const V2f = vec.V2(f32);
 const View = vaxis.widgets.View;
 
-const G: f32 = 10;
+const G: f32 = 2; //6.674e-11;
 const MaxV: f32 = 30;
+const NumParticles = 100;
 
 const Event = union(enum) {
     key_press: vaxis.Key,
@@ -46,28 +47,34 @@ const Runtime = struct {
     }
 };
 
+fn attract(a: *Particle, b: *Particle, dt: f32) void {
+    const dir = b.pos.sub(a.pos);
+    const r2 = dir.norm2(f32) + 0.1; // softening
+    const ru = dir.unit(f32);
+    const f = G * a.mass * b.mass / r2;
+
+    a.vel.addMut(ru.mul(f / a.mass * dt));
+    b.vel.addMut(ru.mul(-f / b.mass * dt));
+}
+
 const Particle = struct {
     pos: V2f = .{},
     vel: V2f = .{},
     radius: f32 = 1,
     mass: f32 = 0,
     char: []const u8 = "@",
+    color: vaxis.Color = .default,
 
-    pub fn tick(self: *Particle, dt: f32) void {
-        self.pos.addMut(self.vel.mul(dt));
+    pub fn clampVelocity(self: *Particle) void {
+        const mag = self.vel.mag(f32);
+        if (mag > MaxV) {
+            self.vel = self.vel.unit(f32).mul(MaxV);
+        }
     }
 
-    pub fn attract(self: *Particle, dt: f32, o: *Particle) void {
-        const dir = o.pos.sub(self.pos);
-        const r2 = dir.norm(f32);
-        const ru = dir.unit(f32);
-
-        if (r2 <= 1) return;
-        const f = G * self.mass * o.mass / r2;
-        self.vel.addMut(ru.mul(f / self.mass * dt));
-        o.vel.addMut(ru.mul(-f / o.mass * dt));
-        self.vel = .{ .x = @min(MaxV, self.vel.x), .y = @min(MaxV, self.vel.y) };
-        o.vel = .{ .x = @min(MaxV, o.vel.x), .y = @min(MaxV, o.vel.y) };
+    pub fn tick(self: *Particle, dt: f32) void {
+        self.clampVelocity();
+        self.pos.addMut(self.vel.mul(dt));
     }
 
     pub fn bounce(self: *Particle, w: f32, h: f32) void {
@@ -75,7 +82,7 @@ const Particle = struct {
             self.pos.x *= -1;
             self.vel.x *= -1;
         } else if (self.pos.x >= w) {
-            self.pos.x -= self.pos.x - w;
+            self.pos.x = 2 * w - self.pos.x;
             self.vel.x *= -1;
         }
 
@@ -83,7 +90,7 @@ const Particle = struct {
             self.pos.y *= -1;
             self.vel.y *= -1;
         } else if (self.pos.y >= h) {
-            self.pos.y -= self.pos.y - h;
+            self.pos.y = 2 * h - self.pos.y;
             self.vel.y *= -1;
         }
     }
@@ -114,31 +121,57 @@ pub fn main(init: std.process.Init) !void {
     try vx.enterAltScreen(tty.writer());
     try vx.queryTerminal(tty.writer(), .fromSeconds(1));
 
-    var state = SimState{};
-    try state.particles.append(alloc, .{
-        .mass = 1,
-        .vel = .{ .x = 20, .y = 10 },
-        .char = ".",
-    });
-    try state.particles.append(alloc, .{
-        .mass = 5,
-        .pos = .{ .x = 0, .y = 0 },
-        // .vel = .{ .x = 2, .y = 20 },
-        .char = "M",
-    });
-    try state.particles.append(alloc, .{
-        .mass = 100,
-        .pos = .{ .x = 20, .y = 40 },
-        .vel = .{ .x = 5, .y = 0 },
-        .char = "H",
-    });
+    const w: u16 = 180;
+    const h: u16 = 100;
 
-    // try rt.start();
-
-    const w: u16 = 40;
-    const h: u16 = 20;
     var view = try View.init(alloc, .{ .width = w, .height = h });
     defer view.deinit();
+
+    var rng = std.Random.DefaultPrng.init(blk: {
+        var seed: u64 = undefined;
+        io.random(std.mem.asBytes(&seed));
+        break :blk seed;
+    });
+    const rand = rng.random();
+
+    var state = SimState{};
+    // try state.particles.append(alloc, .{
+    //     .mass = 1000,
+    //     .pos = .{
+    //         .x = w / 2,
+    //         .y = h / 2,
+    //     },
+    //     .char = "M",
+    // });
+
+    for (0..NumParticles) |i| {
+        std.debug.print("{d}: {d}\n", .{ i, rand.float(f32) });
+        const m = rand.float(f32) * 100;
+        try state.particles.append(
+            alloc,
+            .{
+                .mass = m,
+                .pos = .{
+                    .x = rand.float(f32) * w,
+                    .y = rand.float(f32) * h,
+                },
+                .vel = .{
+                    .x = rand.float(f32) * 4 - 2,
+                    .y = rand.float(f32) * 4 - 2,
+                },
+                .char = if (m > 75) "H" else if (m > 50) "B" else if (m > 25) "b" else if (m > 5) "*" else ".",
+                .color = .{
+                    .rgb = .{
+                        rand.intRangeLessThan(u8, 0, 255),
+                        rand.intRangeLessThan(u8, 0, 255),
+                        rand.intRangeLessThan(u8, 0, 255),
+                    },
+                },
+            },
+        );
+    }
+
+    // try rt.start();
 
     var last_t = std.Io.Clock.Timestamp.now(io, .real);
     while (true) {
@@ -162,16 +195,15 @@ pub fn main(init: std.process.Init) !void {
 
         for (state.particles.items, 0..) |*p, i| {
             for (state.particles.items[i + 1 ..]) |*o| {
-                p.attract(dt, o);
+                attract(p, o, dt);
             }
             p.tick(dt);
-            p.bounce(@floatFromInt(win.width - 1), @floatFromInt(win.height - 1));
+            p.bounce(@floatFromInt(win.width - 2), @floatFromInt(win.height - 2));
 
-            // p.pos.print();
             view.writeCell(
                 @intFromFloat(p.pos.x),
                 @intFromFloat(p.pos.y),
-                .{ .char = .{ .grapheme = p.char } },
+                .{ .char = .{ .grapheme = p.char }, .style = .{ .fg = p.color } },
             );
         }
 

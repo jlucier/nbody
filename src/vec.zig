@@ -69,7 +69,7 @@ pub fn V2(comptime T: type) type {
             };
         }
 
-        pub fn norm(self: *const Self, comptime FT: type) FT {
+        pub fn norm2(self: *const Self, comptime FT: type) FT {
             const tmp = self.x * self.x + self.y * self.y;
             return switch (@typeInfo(T)) {
                 .int => @floatFromInt(tmp),
@@ -79,7 +79,7 @@ pub fn V2(comptime T: type) type {
         }
 
         pub fn mag(self: *const Self, comptime FT: type) FT {
-            return std.math.sqrt(self.norm(FT));
+            return std.math.sqrt(self.norm2(FT));
         }
 
         pub fn unit(self: *const Self, comptime FT: type) V2(FT) {
